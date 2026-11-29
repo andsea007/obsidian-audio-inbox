@@ -1,4 +1,20 @@
 import { Plugin, Notice, PluginSettingTab, App, Setting, requestUrl, normalizePath, TFile, Modal, Platform, TextAreaComponent, DropdownComponent, ButtonComponent, RequestUrlResponse } from "obsidian";
+import {
+	type Lang, type ResolvedLang, type Strings,
+	getStrings, resolveLang, fmt, MAX_LABEL,
+	getDefaultPrompt,
+} from "./i18n";
+
+// Module-level i18n state, refreshed on plugin load and when the language setting changes.
+let currentLang: ResolvedLang = "zh";
+let S: Strings = getStrings("zh");
+function applyLang(lang: Lang): void {
+	currentLang = resolveLang(lang);
+	S = getStrings(currentLang);
+}
+function t(key: string, ...args: (string | number)[]): string {
+	return fmt(S[key] ?? key, ...args);
+}
 
 // ==================== TYPES ====================
 
@@ -44,6 +60,7 @@ interface AudioInboxSettings {
 	promptVersion?: number;
 	showTranscript: boolean;
 	deleteAfterProcess: boolean;
+	uiLanguage: Lang;
 }
 
 const DEFAULTS: AudioInboxSettings = {
@@ -103,6 +120,7 @@ const DEFAULTS: AudioInboxSettings = {
 	promptHistory: [],
 	showTranscript: false,
 	deleteAfterProcess: false,
+	uiLanguage: "auto",
 };
 
 // ==================== RECORDING MODAL ====================
@@ -147,23 +165,23 @@ class RecordModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass("audio-inbox-modal");
 
-		contentEl.createEl("h2", { text: "🎤 语音笔记" });
+		contentEl.createEl("h2", { text: t("modal.title") });
 
 		// Timer + status
 		const statusRow = contentEl.createDiv({ cls: "ai-modal-status" });
 		statusRow.createSpan({ cls: "ai-dot" });
 		this.timerEl = statusRow.createSpan({ cls: "ai-modal-timer", text: "00:00" });
-		const maxLabel = this.maxDurationSec > 0 ? `（最长 ${this.formatDuration(this.maxDurationSec)}）` : "（不限时长）";
-		statusRow.createSpan({ text: ` 录音中，请说话...${maxLabel}`, cls: "ai-modal-label" });
+		const maxLabel = this.maxDurationSec > 0 ? MAX_LABEL[currentLang](this.formatDuration(this.maxDurationSec)) : t("modal.noLimit");
+		statusRow.createSpan({ text: ` ${t("modal.recording")}${maxLabel}`, cls: "ai-modal-label" });
 		this.warnEl = contentEl.createDiv({ cls: "ai-modal-warn" });
 		this.warnAtSec = this.maxDurationSec >= 3600 ? 60 : 30;
 		if (this.maxDurationSec > 0) {
-			this.warnEl.setText(`💡 默认上限 ${this.formatDuration(this.maxDurationSec)}；请保持 Obsidian 在前台，手机锁屏可能中断录音`);
+			this.warnEl.setText(t("modal.warnDefault", this.formatDuration(this.maxDurationSec)));
 		}
 
 		// Buttons
 		const btns = contentEl.createDiv({ cls: "ai-modal-btns" });
-		const stopBtn = btns.createEl("button", { text: "⏹ 停止录音", cls: "ai-modal-stop" });
+		const stopBtn = btns.createEl("button", { text: t("modal.stop"), cls: "ai-modal-stop" });
 
 		// Get mic
 		try {
@@ -176,10 +194,10 @@ class RecordModal extends Modal {
 			}
 		} catch {
 			contentEl.empty();
-			contentEl.createEl("h3", { text: "❌ 无法访问麦克风" });
-			contentEl.createEl("p", { text: "请在系统设置中允许 Obsidian 使用麦克风权限，然后重试。" });
-			contentEl.createEl("p", { text: "💡 或者用 Obsidian 内置录音功能录制，保存到「录音」文件夹，再用 Ctrl+P「处理录音文件夹」功能。" });
-			const closeBtn = contentEl.createEl("button", { text: "关闭", cls: "ai-modal-stop" });
+			contentEl.createEl("h3", { text: t("modal.micDeniedTitle") });
+			contentEl.createEl("p", { text: t("modal.micDeniedBody") });
+			contentEl.createEl("p", { text: t("modal.micDeniedAlt") });
+			const closeBtn = contentEl.createEl("button", { text: t("modal.close"), cls: "ai-modal-stop" });
 			closeBtn.onclick = () => { this.close(); };
 			return;
 		}
@@ -203,7 +221,7 @@ class RecordModal extends Modal {
 			this.mediaRecorder.start();
 		} catch (error) {
 			console.error("AudioInbox: Could not start recorder", error);
-			new Notice("录音器启动失败，请检查设备的音频录制支持情况");
+			new Notice(t("modal.startFail"));
 			this.mediaRecorder = null;
 			this.finish();
 			return;
@@ -228,22 +246,22 @@ class RecordModal extends Modal {
 						this.autoStopped = true;
 						this.timerEl.removeClass("ai-modal-timer-warn");
 						this.timerEl.addClass("ai-modal-timer-limit");
-						this.warnEl.setText("⏰ 已达最长录音时长，自动结束录音");
+						this.warnEl.setText(t("modal.limitAuto"));
 						this.doStop();
 					} else {
 						this.timerEl.addClass("ai-modal-timer-limit");
-						this.warnEl.setText("⚠️ 已超过建议录音时长，请尽快手动停止");
+						this.warnEl.setText(t("modal.overSuggested"));
 						this.warnEl.addClass("ai-modal-warn-active");
 					}
 				} else if (remaining <= this.warnAtSec) {
 					this.warnEl.setText(this.autoStop
-						? `⚠️ ${remaining} 秒后自动结束录音`
-						: `⚠️ ${remaining} 秒后到达建议时长，请准备结束`);
+						? t("modal.secAuto", remaining)
+						: t("modal.secSuggested", remaining));
 					this.warnEl.addClass("ai-modal-warn-active");
 					this.timerEl.addClass("ai-modal-timer-warn");
 				} else {
 					this.warnEl.setText(this.maxDurationSec > 0
-						? `💡 默认上限 ${this.formatDuration(this.maxDurationSec)}；请保持 Obsidian 在前台，手机锁屏可能中断录音`
+						? t("modal.warnDefault", this.formatDuration(this.maxDurationSec))
 						: "");
 					this.warnEl.removeClass("ai-modal-warn-active");
 					this.timerEl.removeClass("ai-modal-timer-warn");
@@ -292,7 +310,7 @@ class RecordModal extends Modal {
 			: null;
 		if (blob && this.interrupted) (blob as Blob & { audioInboxInterrupted?: boolean }).audioInboxInterrupted = true;
 		this.resolve(blob);
-		if (this.autoStopped) new Notice("⏰ 已达最长录音时长，已自动结束录音");
+		if (this.autoStopped) new Notice(t("modal.autoStopped"));
 		this.close();
 	}
 
@@ -318,18 +336,19 @@ export default class AudioInboxPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
+		applyLang(this.settings.uiLanguage);
 
 		// Ribbon — main record button
-		this.addRibbonIcon("audio-lines", "语音笔记 — 开始录音", () => this.startRecordFlow());
+		this.addRibbonIcon("audio-lines", t("ribbon.record"), () => this.startRecordFlow());
 
 		// Command — record
-		this.addCommand({ id: "start-voice-record", name: "开始语音笔记（录音）", callback: () => this.startRecordFlow() });
+		this.addCommand({ id: "start-voice-record", name: t("cmd.record"), callback: () => this.startRecordFlow() });
 
 		// Command — process inbox files
-		this.addCommand({ id: "process-inbox", name: "处理录音文件夹", callback: () => this.processInbox() });
+		this.addCommand({ id: "process-inbox", name: t("cmd.process"), callback: () => this.processInbox() });
 
 		// Command — mark exported todos as done
-		this.addCommand({ id: "clear-exported-todos", name: "标记已同步的待办为完成", callback: () => this.markTodosDone() });
+		this.addCommand({ id: "clear-exported-todos", name: t("cmd.clearTodos"), callback: () => this.markTodosDone() });
 
 		// Settings
 		this.addSettingTab(new AudioInboxSettingTab(this.app, this));
@@ -411,7 +430,7 @@ export default class AudioInboxPlugin extends Plugin {
 
 		fab.addEventListener("click", () => {
 			if (dragging || moved) return;
-			if (this.isBusy) { new Notice("⏳ 正在处理中..."); return; }
+			if (this.isBusy) { new Notice(t("notice.busy")); return; }
 			void this.startRecordFlow();
 		});
 
@@ -470,6 +489,11 @@ export default class AudioInboxPlugin extends Plugin {
 			this.settings.promptVersion = 1;
 			await this.saveSettings();
 		}
+		// English UI on a fresh install gets the English default prompt. Never overwrite
+		// an existing user's prompt — only a brand-new vault (no saved data) is affected.
+		if (!saved && resolveLang(this.settings.uiLanguage) === "en") {
+			this.settings.summaryPrompt = getDefaultPrompt("en");
+		}
 		// New installs and settings without an explicit choice retain their audio.
 		if (saved && saved.deleteAfterProcess === undefined) {
 			this.settings.deleteAfterProcess = false;
@@ -492,7 +516,7 @@ export default class AudioInboxPlugin extends Plugin {
 	// ===== MAIN FLOW: Record → STT → AI → Note =====
 
 	async startRecordFlow() {
-		if (this.isBusy) { new Notice("⏳ 正在处理中..."); return; }
+		if (this.isBusy) { new Notice(t("notice.busy")); return; }
 		if (!this.validateProcessingSettings()) return;
 
 		this.isBusy = true;
@@ -509,32 +533,32 @@ export default class AudioInboxPlugin extends Plugin {
 				).open();
 			});
 
-			if (!blob) { new Notice("录音已取消"); return; }
+			if (!blob) { new Notice(t("notice.cancelled")); return; }
 
 			// 2. Save audio
-			statusEl.setText("📁 保存录音...");
+			statusEl.setText(t("status.savingAudio"));
 			const audioPath = await this.saveAudio(blob);
 			if ((blob as Blob & { audioInboxInterrupted?: boolean }).audioInboxInterrupted) {
-				throw new Error(`录音设备意外中断，已保存已录部分到 ${audioPath}；请检查麦克风和应用前台状态`);
+				throw new Error(t("err.interrupted", audioPath));
 			}
 
 			// 3. Speech to text
-			statusEl.setText("🎧 语音转文字中，长录音可能需要几分钟...");
+			statusEl.setText(t("status.transcribing"));
 			const transcript = await this.callSTT(blob);
 			if (!transcript || transcript.trim().length < 2) {
-				statusEl.setText("⚠️ 无结果");
+				statusEl.setText(t("status.noResult"));
 				window.setTimeout(() => statusEl.remove(), 3000);
-				new Notice(`⚠️ 未识别到语音\n📁 ${audioPath}\n💡 打开 Obsidian 开发者工具 (Ctrl+Shift+I) 查看 Console 日志，或检查 API Key 是否正确`);
+				new Notice(t("notice.noSpeech", audioPath));
 				return;
 			}
 
 			// 4. AI summarize
-			statusEl.setText("📝 AI 总结...");
+			statusEl.setText(t("status.summarizing"));
 			const summary = await this.callAI(transcript);
 
 			// 5. Parse AI response — save to memo/todo only
 			const parsed = parseAIResponse(summary);
-			if (!hasGeneratedContent(parsed)) throw new Error("AI 未生成可保存的笔记，原录音已保留");
+			if (!hasGeneratedContent(parsed)) throw new Error(t("err.aiNoContent"));
 
 			if (parsed.type === "reminder" || parsed.type === "mixed") {
 				if (parsed.todos.length > 0) {
@@ -557,16 +581,16 @@ export default class AudioInboxPlugin extends Plugin {
 				}
 			}
 
-			statusEl.setText("✅ 完成");
+			statusEl.setText(t("status.done"));
 			window.setTimeout(() => statusEl.remove(), 3000);
-			const typeLabel = parsed.type === "memo" ? "💭 备忘录" : parsed.type === "reminder" ? "📌 提醒事项" : parsed.type === "mixed" ? "🔀 混合" : "📝 语音笔记";
-			new Notice(`✅ ${typeLabel}已生成`);
+			const typeLabel = parsed.type === "memo" ? t("type.memo") : parsed.type === "reminder" ? t("type.reminder") : parsed.type === "mixed" ? t("type.mixed") : t("type.note");
+			new Notice(t("notice.generated", typeLabel));
 
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
-			statusEl.setText("❌ 失败");
+			statusEl.setText(t("status.failed"));
 			window.setTimeout(() => statusEl.remove(), 5000);
-			new Notice(`❌ ${msg}`, 8000);
+			new Notice(t("notice.error", msg), 8000);
 			console.error(err);
 		} finally {
 			this.isBusy = false;
@@ -576,12 +600,12 @@ export default class AudioInboxPlugin extends Plugin {
 	// ===== PROCESS INBOX (pre-recorded files) =====
 
 	async processInbox() {
-		if (this.isBusy) { new Notice("⏳ 正在处理中..."); return; }
+		if (this.isBusy) { new Notice(t("notice.busy")); return; }
 		if (!this.validateProcessingSettings()) return;
 
 		const folder = normalizePath(this.settings.inboxFolder);
 		if (!(await this.app.vault.adapter.exists(folder))) {
-			new Notice(`📂 文件夹「${this.settings.inboxFolder}」不存在\n💡 用 Obsidian 内置录音功能录一段试试`);
+			new Notice(t("notice.folderMissing", this.settings.inboxFolder));
 			return;
 		}
 
@@ -589,7 +613,7 @@ export default class AudioInboxPlugin extends Plugin {
 		const files = list.files.filter(f => /\.(m4a|mp3|wav|ogg|webm|aac|flac)$/i.test(f));
 
 		if (files.length === 0) {
-			new Notice("📭 没有待处理的音频文件");
+			new Notice(t("notice.noAudio"));
 			return;
 		}
 
@@ -615,11 +639,11 @@ export default class AudioInboxPlugin extends Plugin {
 
 				const blob = new Blob([buf], { type: mime });
 				const txt = await this.callSTT(blob);
-				if (!txt || txt.trim().length < 2) throw new Error("未识别到内容");
+				if (!txt || txt.trim().length < 2) throw new Error(t("err.noContent"));
 
 				const summary = await this.callAI(txt);
 				const parsed = parseAIResponse(summary);
-				if (!hasGeneratedContent(parsed)) throw new Error("AI 未生成可保存的笔记，原录音已保留");
+				if (!hasGeneratedContent(parsed)) throw new Error(t("err.aiNoContent"));
 				if ((parsed.type === "reminder" || parsed.type === "mixed") && parsed.todos.length > 0) {
 					await this.saveTodos(parsed.todos, parsed.title);
 				}
@@ -637,13 +661,13 @@ export default class AudioInboxPlugin extends Plugin {
 			} catch (e) {
 				fail++;
 				const msg = e instanceof Error ? e.message : String(e);
-				new Notice(`❌ ${fn}: ${msg}`, 4000);
+				new Notice(t("notice.itemFailed", fn, msg), 4000);
 			}
 		}
 
 		statusEl.remove();
 		this.isBusy = false;
-		new Notice(ok > 0 ? `✅ ${ok} 成功` + (fail ? `, ${fail} 失败` : "") : `❌ 全部失败`);
+		new Notice(ok > 0 ? t("notice.okCount", ok) + (fail ? t("notice.failCount", fail) : "") : t("notice.allFailed"));
 	}
 
 	// ===== API CALLS =====
@@ -652,17 +676,17 @@ export default class AudioInboxPlugin extends Plugin {
 		if (this.settings.sttProvider === "doubao") {
 			if (this.settings.doubaoAuthMode === "app-token") {
 				return this.settings.doubaoAppId.trim() && this.settings.doubaoAccessToken.trim()
-					? null : "请先在语音转文字设置中填写豆包 APP ID 和 Access Token";
+					? null : t("err.doubaoAppTokenMissing");
 			}
-			return this.settings.doubaoApiKey.trim() ? null : "请先在语音转文字设置中填写豆包语音 API Key";
+			return this.settings.doubaoApiKey.trim() ? null : t("err.doubaoKeyMissing");
 		}
-		if (!this.settings.sttApiKey.trim()) return "请先在语音转文字设置中填写 STT API Key";
-		if (!this.settings.sttApiUrl.trim() || !this.settings.sttModel.trim()) return "请先填写 STT API 地址和模型";
+		if (!this.settings.sttApiKey.trim()) return t("err.sttKeyMissing");
+		if (!this.settings.sttApiUrl.trim() || !this.settings.sttModel.trim()) return t("err.sttUrlModelMissing");
 		return null;
 	}
 
 	private validateProcessingSettings(): boolean {
-		const error = this.getSTTSettingsError() || (!this.settings.aiApiKey.trim() ? "请先填写 AI 总结的 API Key" : null);
+		const error = this.getSTTSettingsError() || (!this.settings.aiApiKey.trim() ? t("err.aiKeyMissing") : null);
 		if (!error) return true;
 		new Notice(`⚠️ ${error}`);
 		return false;
@@ -698,7 +722,7 @@ export default class AudioInboxPlugin extends Plugin {
 		if (settingsError) throw new Error(settingsError);
 		const isDoubao = this.settings.sttProvider === "doubao";
 		if (isDoubao && audioBlob.size > DOUBAO_MAX_AUDIO_BYTES) {
-			throw new Error("豆包语音识别音频不能超过 100 MB，请缩短录音或压缩后重试");
+			throw new Error(t("err.doubaoTooLarge"));
 		}
 		// WAV is supported by both providers; mobile recordings may be MP4/WebM.
 		let finalBlob = audioBlob;
@@ -761,32 +785,32 @@ export default class AudioInboxPlugin extends Plugin {
 			const m = /status[:\s]+(\d{3})/i.exec(errMsg);
 			const status = st || (m ? Number(m[1]) : 0);
 			console.error("AudioInbox: STT request failed:", errMsg);
-			if (status === 413) throw new Error("录音超过语音识别服务的文件大小限制，请缩短录音或更换服务商");
-			if (status === 415) throw new Error("语音识别服务不支持当前录音格式，请更换兼容的接口");
+			if (status === 413) throw new Error(t("err.sttTooLarge"));
+			if (status === 415) throw new Error(t("err.sttBadFormat"));
 			if (status === 402 || errMsg.includes("balance") || errMsg.includes("30001") || errMsg.includes("4032")) {
-				throw new Error("语音识别服务额度不足，请检查服务商账户");
+				throw new Error(t("err.sttQuota"));
 			}
 			if (status === 401 || errMsg.includes("401") || errMsg.includes("invalid") || errMsg.includes("Api key")) {
-				throw new Error("STT API Key 无效，请检查设置");
+				throw new Error(t("err.sttBadKey"));
 			}
-			throw new Error(`STT 请求失败${status ? ` (${status})` : ""}：${errMsg.substring(0, 100)}`);
+			throw new Error(t("err.sttFail", status ? ` (${status})` : "", errMsg.substring(0, 100)));
 		}
 
 		if (resp.status !== 200) {
 			const errStr: string = resp.text || (resp.json ? JSON.stringify(resp.json) : "");
 			console.error("AudioInbox: STT error response:", errStr);
-			if (resp.status === 413) throw new Error("录音超过语音识别服务的文件大小限制，请缩短录音或更换服务商");
-			if (resp.status === 415) throw new Error("语音识别服务不支持当前录音格式，请更换兼容的接口");
+			if (resp.status === 413) throw new Error(t("err.sttTooLarge"));
+			if (resp.status === 415) throw new Error(t("err.sttBadFormat"));
 			if (errStr.includes("balance") || errStr.includes("30001") || errStr.includes("4032")) {
-				throw new Error("语音识别服务额度不足，请检查服务商账户");
+				throw new Error(t("err.sttQuota"));
 			}
 			if (errStr.includes("invalid") || errStr.includes("Api key") || errStr.includes("401")) {
-				throw new Error("STT API Key 无效，请检查设置");
+				throw new Error(t("err.sttBadKey"));
 			}
 			if (errStr.includes("20015") || errStr.toLowerCase().includes("format") || errStr.toLowerCase().includes("decode")) {
-				throw new Error("服务商不接受当前音频格式；请换用支持该格式的转写接口");
+				throw new Error(t("err.sttUnsupported"));
 			}
-			throw new Error(`STT 失败 (${resp.status}): ${errStr.substring(0, 100)}`);
+			throw new Error(t("err.sttHttpFail", resp.status, errStr.substring(0, 100)));
 		}
 
 		// SiliconFlow returns JSON such as {"text":"..."}; other compatible
@@ -802,13 +826,13 @@ export default class AudioInboxPlugin extends Plugin {
 		let result = "";
 		if (parsed && typeof parsed === "object") {
 			if (!("text" in parsed) || typeof (parsed as { text?: unknown }).text !== "string") {
-				throw new Error("语音识别接口返回了无法识别的 JSON 格式，原录音已保留");
+				throw new Error(t("err.sttBadJson"));
 			}
 			result = (parsed as { text: string }).text;
 		} else if (typeof parsed === "string") {
 			result = parsed;
 		} else if (raw.trim().startsWith("<")) {
-			throw new Error("语音识别接口返回了网页而非转写结果，原录音已保留");
+			throw new Error(t("err.sttHtml"));
 		} else {
 			result = raw;
 		}
@@ -825,17 +849,17 @@ export default class AudioInboxPlugin extends Plugin {
 		const mime = audioBlob.type.split(";")[0].trim().toLowerCase();
 		const supported = /^(audio\/(x-)?wav|audio\/wave|audio\/mpeg|audio\/mp3)$/.test(mime)
 			|| (mime === "audio/ogg" && /codecs\s*=\s*"?opus\b/i.test(audioBlob.type));
-		if (!supported) throw new Error("无法将录音转换为豆包支持的格式，请使用 WAV、MP3 或 OGG Opus 音频重试");
-		if (audioBlob.size > DOUBAO_MAX_AUDIO_BYTES) throw new Error("转换后的豆包语音识别音频超过 100 MB，请缩短录音后重试");
+		if (!supported) throw new Error(t("err.doubaoConvertFail"));
+		if (audioBlob.size > DOUBAO_MAX_AUDIO_BYTES) throw new Error(t("err.doubaoConvertTooLarge"));
 
 		// Encode with the browser API rather than Node Buffer (also works on mobile).
 		const audioData = await new Promise<string>((resolve, reject) => {
 			const reader = new FileReader();
-			reader.onerror = () => reject(new Error("读取豆包语音识别音频失败"));
-			reader.onabort = () => reject(new Error("读取豆包语音识别音频已取消"));
+			reader.onerror = () => reject(new Error(t("err.doubaoReadFail")));
+			reader.onabort = () => reject(new Error(t("err.doubaoReadCancel")));
 			reader.onload = () => {
 				if (typeof reader.result !== "string" || reader.result.indexOf(",") < 0) {
-					reject(new Error("豆包语音识别音频编码失败"));
+					reject(new Error(t("err.doubaoEncodeFail")));
 					return;
 				}
 				resolve(reader.result.slice(reader.result.indexOf(",") + 1));
@@ -876,7 +900,7 @@ export default class AudioInboxPlugin extends Plugin {
 				throw: false,
 			});
 		} catch {
-			throw new Error("豆包语音识别请求失败，请检查网络连接后重试");
+			throw new Error(t("err.doubaoSubmitFail"));
 		}
 
 		let code = this.checkDoubaoResponse(resp, standard);
@@ -890,13 +914,13 @@ export default class AudioInboxPlugin extends Plugin {
 				try {
 					resp = await requestUrl({ url: `${DOUBAO_STANDARD_URL}/query`, method: "POST", headers, body: "{}", throw: false });
 				} catch {
-					throw new Error("豆包语音识别结果查询失败，请检查网络连接后重试；原音频已保留");
+					throw new Error(t("err.doubaoQueryFail"));
 				}
 				code = this.checkDoubaoResponse(resp, true);
 				if (code !== "20000001" && code !== "20000002") { completed = true; break; }
 			}
 			if (!completed) {
-				throw new Error(`豆包标准版识别等待超时，原音频已保留，请稍后重试；任务 ID：${requestId}`);
+				throw new Error(t("err.doubaoTimeout") + requestId);
 			}
 		}
 		if (code === "20000003") return "";
@@ -904,10 +928,10 @@ export default class AudioInboxPlugin extends Plugin {
 		try {
 			data = JSON.parse(resp.text) as { result?: { text?: unknown } } | null;
 		} catch {
-			throw new Error("豆包语音识别返回了无效结果，请稍后重试");
+			throw new Error(t("err.doubaoInvalidResult"));
 		}
 		if (!data || !data.result || typeof data.result.text !== "string") {
-			throw new Error("豆包语音识别结果缺少文字，请稍后重试");
+			throw new Error(t("err.doubaoNoText"));
 		}
 		return data.result.text.trim();
 	}
@@ -936,29 +960,30 @@ export default class AudioInboxPlugin extends Plugin {
 			// Never expose a credential if a server echoes it in an error message.
 			for (const value of [this.settings.doubaoApiKey, this.settings.doubaoAppId, this.settings.doubaoAccessToken]) {
 				const credential = value.trim();
-				if (credential) message = message.split(credential).join("[已隐藏凭证]");
+				if (credential) message = message.split(credential).join(t("err.hiddenCredential"));
 			}
 			message = message.replace(/\s+/g, " ").slice(0, 240);
 			const logId = getHeader("x-tt-logid").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100);
-			return `HTTP ${resp.status}${code ? ` / ${code}` : ""}${message ? `：${message}` : ""}${logId ? `；日志 ID：${logId}` : ""}`;
+			return `HTTP ${resp.status}${code ? ` / ${code}` : ""}${message ? `：${message}` : ""}${logId ? `${t("err.logId")}${logId}` : ""}`;
 		};
 
 		if (resp.status === 401) {
-			throw new Error(`豆包语音识别鉴权失败，请核对语音服务凭证和鉴权方式。\n${errorDetails()}`);
+			throw new Error(t("err.doubaoAuthFail") + errorDetails());
 		}
 		if (resp.status === 403) {
-			throw new Error(`豆包语音识别无权限或凭证无效，请检查同一项目/应用是否开通${standard ? "录音文件识别标准版 2.0（volc.seedasr.auc）" : "录音文件极速版（volc.bigasr.auc_turbo）"}。\n${errorDetails()}`);
+			const serviceName = t(standard ? "err.doubaoServiceStandard" : "err.doubaoServiceFlash");
+			throw new Error(t("err.doubaoNoPerm", serviceName) + "\n" + errorDetails());
 		}
-		if (resp.status === 402) throw new Error(`豆包语音识别余额不足，请前往火山引擎控制台检查余额。\n${errorDetails()}`);
-		if (resp.status === 429) throw new Error(`豆包语音识别请求过于频繁，请稍后重试。\n${errorDetails()}`);
-		if (resp.status !== 200) throw new Error(`豆包语音识别请求失败。\n${errorDetails()}`);
+		if (resp.status === 402) throw new Error(t("err.doubaoQuota") + errorDetails());
+		if (resp.status === 429) throw new Error(t("err.doubaoRateLimit") + errorDetails());
+		if (resp.status !== 200) throw new Error(t("err.doubaoReqFail") + errorDetails());
 
 		if (code === "20000003" || (standard && (code === "20000001" || code === "20000002"))) return code;
 		if (code !== "20000000") {
-			if (code === "45000151") throw new Error("豆包语音识别不支持当前音频格式，请使用 WAV、MP3 或 OGG Opus");
-			if (code === "45000002") throw new Error("豆包语音识别收到空音频，请重新录音");
-			if (code === "55000031") throw new Error("豆包语音识别服务繁忙，请稍后重试");
-			throw new Error(`豆包语音识别失败${code ? "" : "（缺少服务状态码）"}。\n${errorDetails()}`);
+			if (code === "45000151") throw new Error(t("err.doubaoBadFormat"));
+			if (code === "45000002") throw new Error(t("err.doubaoEmptyAudio"));
+			if (code === "55000031") throw new Error(t("err.doubaoBusy"));
+			throw new Error(t("err.doubaoFail") + (code ? "" : t("err.doubaoNoStatusCode")) + "。\n" + errorDetails());
 		}
 
 		return code;
@@ -1016,7 +1041,7 @@ export default class AudioInboxPlugin extends Plugin {
 				body: JSON.stringify({
 					model: this.settings.aiModel,
 					messages: [
-						{ role: "system", content: `${this.settings.summaryPrompt}\n\n准确性要求：只依据转写内容；不得补造原文未明确提到的事实、人物、时间或待办。只修正能由上下文明确判断的识别错误；不确定的信息标注“待确认”。请按“### 标题、### 类型、### 总结、### 待办事项、### 备忘内容”分节；标题不超过十个汉字且不含编号或时间。待办只写明确要求将来执行的动作；已完成的事、现状、原则说明和测试范围写入备忘。条件性安排须保留条件。` },
+						{ role: "system", content: `${this.settings.summaryPrompt}\n\n${t("prompt.accuracy")}${t("prompt.suffix")}` },
 						{ role: "user", content: text },
 					],
 					max_tokens: useDeepSeekReasoning ? 12000 : 6000,
@@ -1031,23 +1056,23 @@ export default class AudioInboxPlugin extends Plugin {
 			const m = /status[:\s]+(\d{3})/i.exec(errMsg);
 			const status = st || (m ? Number(m[1]) : 0);
 			if (status === 402 || errMsg.includes("402")) {
-				throw new Error("AI 服务额度不足，请检查服务商账户");
+				throw new Error(t("err.aiQuota"));
 			}
-			throw new Error(`AI 请求失败${status ? ` (${status})` : ""}：${errMsg.substring(0, 100)}`);
+			throw new Error(t("err.aiFail", status ? ` (${status})` : "", errMsg.substring(0, 100)));
 		}
 		if (resp.status !== 200) {
-			if (resp.status === 402) throw new Error("AI 服务额度不足，请检查服务商账户");
-			throw new Error(`AI 请求失败 (${resp.status})`);
+			if (resp.status === 402) throw new Error(t("err.aiQuota"));
+			throw new Error(t("err.aiHttpFail", resp.status));
 		}
 		let json: { choices?: Array<{ finish_reason?: string; message?: { content?: string } }> };
 		try { json = resp.json as typeof json; }
-		catch { throw new Error("AI 服务返回了无法解析的内容，原录音已保留"); }
+		catch { throw new Error(t("err.aiUnparsable")); }
 		const choice = json.choices?.[0];
 		if (choice?.finish_reason === "length") {
-			throw new Error("AI 总结达到输出长度上限，原录音已保留；请缩短录音或更换支持更长输出的模型");
+			throw new Error(t("err.aiTruncated"));
 		}
 		const content = choice?.message?.content || "";
-		if (!content.trim()) throw new Error("AI 总结返回空内容，原录音已保留");
+		if (!content.trim()) throw new Error(t("err.aiEmpty"));
 		return content;
 	}
 
@@ -1063,17 +1088,17 @@ export default class AudioInboxPlugin extends Plugin {
 		let np = normalizePath(`${dir}/${fn}`);
 
 		const content = [
-			`# 💭 ${safeTitle || '备忘'}`,
+			`# 💭 ${safeTitle || t("note.memoDefaultTitle")}`,
 			``,
 			`> 🕐 ${ds} ${ts}`,
 			``,
 			`---`,
 			``,
-			`### 📝 AI 总结`,
+			t("note.aiSummary"),
 			``,
 			memoContent,
 			``,
-			`### 🗣️ 原话`,
+			t("note.original"),
 			``,
 			`> ${transcript.replace(/\n/g, "\n> ")}`,
 			``,
@@ -1089,7 +1114,7 @@ export default class AudioInboxPlugin extends Plugin {
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : String(e);
 			console.error('AudioInbox: saveMemo error', e);
-			new Notice(`❌ 备忘录保存失败: ${msg}`, 8000);
+			new Notice(t("err.memoSaveFail", msg), 8000);
 			throw e;
 		}
 	}
@@ -1104,7 +1129,7 @@ export default class AudioInboxPlugin extends Plugin {
 		let np = normalizePath(`${dir}/${fn}`);
 
 		const content = [
-			`# 📌 ${safeTitle || '待办事项'}`,
+			`# 📌 ${safeTitle || t("note.todoDefaultTitle")}`,
 			``,
 			`> 🕐 ${ds} ${ts}`,
 			``,
@@ -1128,9 +1153,9 @@ export default class AudioInboxPlugin extends Plugin {
 
 		// Sync to clean.txt (append + dedup) and clipboard for iOS Shortcuts
 		const clean: string[] = [];
-		for (const t of todos) {
-			const s = t.replace(/^- \[ \] /, "").trim();
-			if (s && s !== "无") clean.push(s);
+		for (const todoItem of todos) {
+			const s = todoItem.replace(/^- \[ \] /, "").trim();
+			if (s && !/^(无|none|n\/a)$/i.test(s)) clean.push(s);
 		}
 		if (clean.length > 0) {
 			void this.syncCleanTodos(clean);
@@ -1213,7 +1238,7 @@ export default class AudioInboxPlugin extends Plugin {
 			await this.app.vault.modify(cf, "");
 		}
 
-		new Notice(`✅ 已标记 ${marked} 个待办文件为完成`);
+		new Notice(t("notice.markedTodos", marked));
 	}
 
 	onunload() {
@@ -1226,8 +1251,13 @@ export default class AudioInboxPlugin extends Plugin {
 function hasGeneratedContent(parsed: ParsedAI): boolean {
 	const hasMemo = (parsed.type === "memo" || parsed.type === "mixed") && parsed.memo.trim().length > 0;
 	const hasTodos = (parsed.type === "reminder" || parsed.type === "mixed")
-		&& parsed.todos.some(todo => !/^-\s*\[\s*\]\s*无\s*$/.test(todo));
+		&& parsed.todos.some(todo => !/^-\s*\[\s*\]\s*(无|none|n\/a)\s*$/i.test(todo));
 	return hasMemo || hasTodos;
+}
+
+/** Trim a title to a sensible length: shorter for CJK, longer for Latin scripts. */
+function titleLimit(s: string): number {
+	return /[\u4e00-\u9fff]/.test(s) ? 10 : 30;
 }
 
 /** Parse the AI response to extract content type, todos, memo, and summary.
@@ -1247,43 +1277,44 @@ function parseAIResponse(text: string): ParsedAI {
 
 		// Detect section headers — accept both ### and ##
 		// IMPORTANT: no emoji in regex patterns (causes match failures in some JS engines)
-		if (/^#{2,3}\s*标题/i.test(trimmed)) {
+		if (/^#{2,3}\s*(标题|title)/i.test(trimmed)) {
 			currentSection = "title";
 			// Also extract title if it's on the same line (e.g., "### 标题：一元线性回归")
-			const inlineAfter = trimmed.replace(/^#{2,3}\s*标题[:：\s]*/i, "").trim();
-			if (inlineAfter && !title) title = inlineAfter.substring(0, 10);
+			const inlineAfter = trimmed.replace(/^#{2,3}\s*(标题|title)[:：\s]*/i, "").trim();
+			if (inlineAfter && !title) title = inlineAfter.substring(0, titleLimit(inlineAfter));
 			continue;
 		}
-		if (/^#{2,3}\s*类型/i.test(trimmed)) {
+		if (/^#{2,3}\s*(类型|type)/i.test(trimmed)) {
 			currentSection = "type";
 			continue;
 		}
-		if (/^#{2,3}\s*总结/i.test(trimmed)) {
+		if (/^#{2,3}\s*(总结|summary)/i.test(trimmed)) {
 			currentSection = "summary";
 			continue;
 		}
-		if (/^#{2,3}\s*待办/i.test(trimmed)) {
+		if (/^#{2,3}\s*(待办|todos?|to-?do)/i.test(trimmed)) {
 			currentSection = "todos";
 			continue;
 		}
-		if (/^#{2,3}\s*备忘/i.test(trimmed)) {
+		if (/^#{2,3}\s*(备忘|memo)/i.test(trimmed)) {
 			currentSection = "memo";
 			continue;
 		}
 
 		// Extract content based on current section
 		if (currentSection === "title" && trimmed && !title) {
-			title = trimmed.substring(0, 10);
+			title = trimmed.substring(0, titleLimit(trimmed));
 		} else if (currentSection === "type" && trimmed) {
-			if (trimmed.includes("提醒")) type = "reminder";
-			else if (trimmed.includes("备忘")) type = "memo";
-			else if (trimmed.includes("混合")) type = "mixed";
+			const tl = trimmed.toLowerCase();
+			if (trimmed.includes("提醒") || tl.includes("reminder")) type = "reminder";
+			else if (trimmed.includes("备忘") || tl.includes("memo")) type = "memo";
+			else if (trimmed.includes("混合") || tl.includes("mixed")) type = "mixed";
 		} else if (currentSection === "summary" && trimmed) {
 			summary += line + "\n";
 		} else if (currentSection === "todos") {
 			if (/^\s*-\s*\[ \]\s*\S/.test(line)) {
 				const todo = line.trim();
-				if (!/^-\s*\[ \]\s*无(?:$|[（(])/.test(todo)) todos.push(todo);
+				if (!/^-\s*\[ \]\s*(无|none|n\/a)(?:$|[（(\s])/i.test(todo)) todos.push(todo);
 			}
 		} else if (currentSection === "memo" && trimmed) {
 			memo += line + "\n";
@@ -1292,7 +1323,7 @@ function parseAIResponse(text: string): ParsedAI {
 
 	// Fallback inference when AI didn't output a ### 类型 section
 	if (type === "unknown") {
-		const hasRealTodos = todos.some(t => !t.includes("无"));
+		const hasRealTodos = todos.some(t => !/^(无|none|n\/a)$/i.test(t.replace(/^-\s*\[ \]\s*/, "").trim()));
 		const hasMemo = memo.trim().length > 0;
 		const hasSummary = summary.trim().length > 0;
 		if (hasMemo && hasRealTodos) type = "mixed";
@@ -1300,7 +1331,7 @@ function parseAIResponse(text: string): ParsedAI {
 		else if (hasRealTodos) type = "reminder";
 		// If only "无" todos or no todos at all, but has summary → likely a memo
 		else if (hasSummary) {
-			if (/待办|任务|提醒|记得要去|要买|要完成|开会|提交|约定|^{{1,2}\d/.test(summary)) {
+			if (/待办|任务|提醒|记得要去|要买|要完成|开会|提交|约定|\b(todo|task|remind|remember to|need to|deadline|meeting|submit)\b|^{{1,2}\d/i.test(summary)) {
 				type = "reminder";
 			} else {
 				type = "memo";
@@ -1315,14 +1346,14 @@ function parseAIResponse(text: string): ParsedAI {
 	}
 
 	// Sanitize title: reject timestamps, dates, pure numbers
-	if (title && /^\d{1,2}[：:]\d{2}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}点|^周[一二三四五六日]|^星期|^[上下]午/.test(title)) {
+	if (title && /^\d{1,2}[：:]\d{2}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}点|^周[一二三四五六日]|^星期|^[上下]午|^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|^\d{1,2}(am|pm)\b/i.test(title)) {
 		title = "";
 	}
 	// If title is empty or bad, extract the first meaningful sentence from summary
 	if (!title && summary.trim()) {
 		const firstLine = summary.trim().split("\n")[0].replace(/^[-*\d.]+\s*/, "").replace(/[\\/:*?"<>|]/g, "").trim();
 		if (firstLine.length > 1) {
-			title = firstLine.substring(0, 10);
+			title = firstLine.substring(0, titleLimit(firstLine));
 		}
 	}
 
@@ -1341,16 +1372,34 @@ class AudioInboxSettingTab extends PluginSettingTab {
 		const { containerEl } = this;
 		containerEl.empty();
 
-		new Setting(containerEl).setName("🎤 语音笔记设置").setHeading();
+		new Setting(containerEl).setName(t("settings.heading")).setHeading();
 
 		containerEl.createDiv({
 			cls: "audio-inbox-guide",
-			text: "⏱️ 默认录音上限 60 分钟。兼容接口保留压缩录音；豆包会将 WebM/MP4 转为 WAV，并检查转换后 100 MB 上限。服务商的时长、文件大小和格式限制各不相同；录音时请保持 Obsidian 在前台，手机锁屏可能中断。",
+			text: t("settings.guide"),
 		});
 
+		// Interface language
 		new Setting(containerEl)
-			.setName("最长录音时长（分钟）")
-			.setDesc("默认 60 分钟，可设为 0 手动停止。实际可处理时长仍取决于所选语音识别 API 的限制。")
+			.setName(t("settings.uiLanguage"))
+			.setDesc(t("settings.uiLanguageDesc"))
+			.addDropdown(dd => {
+				dd.addOption("auto", t("settings.langAuto"));
+				dd.addOption("zh", t("settings.langZh"));
+				dd.addOption("en", t("settings.langEn"));
+				dd.setValue(this.plugin.settings.uiLanguage || "auto");
+				dd.onChange(async v => {
+					this.plugin.settings.uiLanguage = v as Lang;
+					await this.plugin.saveSettings();
+					applyLang(this.plugin.settings.uiLanguage);
+					new Notice(t("notice.langChanged"));
+					this.display();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(t("settings.maxMinutes"))
+			.setDesc(t("settings.maxMinutesDesc"))
 			.addText(t => {
 				t.inputEl.type = "number";
 				t.inputEl.min = "0";
@@ -1365,8 +1414,8 @@ class AudioInboxSettingTab extends PluginSettingTab {
 				});
 			});
 		new Setting(containerEl)
-			.setName("到点自动结束录音")
-			.setDesc("开启后到达时长上限自动停止录音并进入处理流程；关闭则到点只提醒、不强制停止。")
+			.setName(t("settings.autoStop"))
+			.setDesc(t("settings.autoStopDesc"))
 			.addToggle(t =>
 				t.setValue(this.plugin.settings.autoStopOnLimit).onChange(async v => {
 					this.plugin.settings.autoStopOnLimit = v;
@@ -1374,8 +1423,8 @@ class AudioInboxSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName("显示手机悬浮球")
-			.setDesc("仅在 Obsidian 手机端显示；关闭后可从命令面板或侧边栏开始录音。")
+			.setName(t("settings.floatingBtn"))
+			.setDesc(t("settings.floatingBtnDesc"))
 			.addToggle(t => t.setValue(this.plugin.settings.showFloatingButton).onChange(async v => {
 				this.plugin.settings.showFloatingButton = v;
 				await this.plugin.saveSettings();
@@ -1384,12 +1433,12 @@ class AudioInboxSettingTab extends PluginSettingTab {
 			}));
 
 		// STT
-		new Setting(containerEl).setName("语音转文字 (STT)").setHeading();
-		new Setting(containerEl).setName("语音识别服务")
-			.setDesc("各服务的凭证分别保存，切换后无需重新填写。")
+		new Setting(containerEl).setName(t("settings.sttHeading")).setHeading();
+		new Setting(containerEl).setName(t("settings.sttService"))
+			.setDesc(t("settings.sttServiceDesc"))
 			.addDropdown(dd => dd
-				.addOption("compatible", "兼容接口（硅基流动 / Whisper 等）")
-				.addOption("doubao", "豆包语音")
+				.addOption("compatible", t("settings.providerCompatible"))
+				.addOption("doubao", t("settings.providerDoubao"))
 				.setValue(this.plugin.settings.sttProvider)
 				.onChange(async v => {
 					this.plugin.settings.sttProvider = v === "doubao" ? "doubao" : "compatible";
@@ -1398,11 +1447,11 @@ class AudioInboxSettingTab extends PluginSettingTab {
 				}));
 
 		if (this.plugin.settings.sttProvider === "doubao") {
-			new Setting(containerEl).setName("豆包识别模式")
-				.setDesc("控制台开通「豆包录音文件识别模型 2.0」时选择标准版 2.0。")
+			new Setting(containerEl).setName(t("settings.doubaoMode"))
+				.setDesc(t("settings.doubaoModeDesc"))
 				.addDropdown(dd => dd
-					.addOption("standard", "标准版 2.0（推荐）")
-					.addOption("flash", "极速版（需单独开通）")
+					.addOption("standard", t("settings.doubaoModeStandard"))
+					.addOption("flash", t("settings.doubaoModeFlash"))
 					.setValue(this.plugin.settings.doubaoMode)
 					.onChange(async v => {
 						this.plugin.settings.doubaoMode = v === "flash" ? "flash" : "standard";
@@ -1410,11 +1459,11 @@ class AudioInboxSettingTab extends PluginSettingTab {
 					}));
 			containerEl.createDiv({
 				cls: "audio-inbox-guide",
-				text: "填写已开通所选语音识别服务的同一项目（旧版为同一应用）的凭证。标准版 2.0 使用 volc.seedasr.auc，提交后等待识别结果；极速版使用 volc.bigasr.auc_turbo。需有有效额度或余额；豆包聊天会员、聊天模型 Key、流式识别及语音合成权限不能替代录音文件识别权限。只粘贴凭证值，不要粘贴 curl 示例。录音发送至火山引擎，转写文字再发送至所配置的 AI 总结服务。标准版最多等待约 5 分钟，超时保留原录音；重试会提交新任务，可能再次计费。",
+				text: t("settings.doubaoGuide"),
 			});
-			new Setting(containerEl).setName("豆包语音鉴权方式").addDropdown(dd => dd
-				.addOption("api-key", "API Key（新版控制台）")
-				.addOption("app-token", "APP ID + Access Token（旧版控制台）")
+			new Setting(containerEl).setName(t("settings.doubaoAuthMode")).addDropdown(dd => dd
+				.addOption("api-key", t("settings.doubaoAuthApiKey"))
+				.addOption("app-token", t("settings.doubaoAuthAppToken"))
 				.setValue(this.plugin.settings.doubaoAuthMode)
 				.onChange(async v => {
 					this.plugin.settings.doubaoAuthMode = v === "app-token" ? "app-token" : "api-key";
@@ -1422,16 +1471,16 @@ class AudioInboxSettingTab extends PluginSettingTab {
 					this.display();
 				}));
 			if (this.plugin.settings.doubaoAuthMode === "app-token") {
-				new Setting(containerEl).setName("豆包语音 APP ID").addText(t =>
+				new Setting(containerEl).setName(t("settings.doubaoAppId")).addText(t =>
 					t.setValue(this.plugin.settings.doubaoAppId).onChange(async v => {
 						this.plugin.settings.doubaoAppId = v; await this.plugin.saveSettings();
 					}));
-				new Setting(containerEl).setName("豆包语音 Access Token").addText(t => {
+				new Setting(containerEl).setName(t("settings.doubaoAccessToken")).addText(t => {
 					t.setValue(this.plugin.settings.doubaoAccessToken); t.inputEl.type = "password";
 					t.onChange(async v => { this.plugin.settings.doubaoAccessToken = v; await this.plugin.saveSettings(); });
 				});
 			} else {
-				new Setting(containerEl).setName("豆包语音 API Key").addText(t => {
+				new Setting(containerEl).setName(t("settings.doubaoApiKey")).addText(t => {
 					t.setValue(this.plugin.settings.doubaoApiKey); t.inputEl.type = "password";
 					t.onChange(async v => { this.plugin.settings.doubaoApiKey = v; await this.plugin.saveSettings(); });
 				});
@@ -1439,68 +1488,68 @@ class AudioInboxSettingTab extends PluginSettingTab {
 		} else {
 			containerEl.createDiv({
 				cls: "audio-inbox-guide",
-				text: "填写支持 multipart 音频上传、Bearer Key 鉴权和 text 文字响应的 /audio/transcriptions 完整地址、模型及 API Key。默认使用硅基流动 SenseVoiceSmall，服务商需支持当前音频格式。",
+				text: t("settings.compatibleGuide"),
 			});
-			new Setting(containerEl).setName("STT API Key").addText(t => {
+			new Setting(containerEl).setName(t("settings.sttApiKey")).addText(t => {
 				t.setValue(this.plugin.settings.sttApiKey); t.inputEl.type = "password";
 				t.onChange(async v => { this.plugin.settings.sttApiKey = v; await this.plugin.saveSettings(); });
 			});
-			new Setting(containerEl).setName("STT API 地址").addText(t =>
+			new Setting(containerEl).setName(t("settings.sttUrlLabel")).addText(t =>
 				t.setValue(this.plugin.settings.sttApiUrl).onChange(async v => { this.plugin.settings.sttApiUrl = v; await this.plugin.saveSettings(); }));
-			new Setting(containerEl).setName("STT 模型").addText(t =>
+			new Setting(containerEl).setName(t("settings.sttModelLabel")).addText(t =>
 				t.setValue(this.plugin.settings.sttModel).onChange(async v => { this.plugin.settings.sttModel = v; await this.plugin.saveSettings(); }));
-			new Setting(containerEl).setName("语言 (zh/en)").addText(t =>
-				t.setValue(this.plugin.settings.sttLanguage).onChange(async v => { this.plugin.settings.sttLanguage = v; await this.plugin.saveSettings(); }));
+			new Setting(containerEl).setName(t("settings.sttLang")).addText(tc =>
+				tc.setValue(this.plugin.settings.sttLanguage).onChange(async v => { this.plugin.settings.sttLanguage = v; await this.plugin.saveSettings(); }));
 		}
 
 		// AI
-		new Setting(containerEl).setName("AI 总结 API").setDesc("填写兼容 /chat/completions 请求格式的完整地址、模型和 API Key；不要求使用 OpenAI，服务商可自行选择。").setHeading();
+		new Setting(containerEl).setName(t("settings.aiHeading")).setDesc(t("settings.aiDesc")).setHeading();
 
-		new Setting(containerEl).setName("AI API Key").addText(t => {
+		new Setting(containerEl).setName(t("settings.aiKey")).addText(t => {
 			t.setValue(this.plugin.settings.aiApiKey); t.inputEl.type = "password";
 			t.onChange(async v => { this.plugin.settings.aiApiKey = v; await this.plugin.saveSettings(); });
 		});
-		new Setting(containerEl).setName("API 地址").addText(t =>
+		new Setting(containerEl).setName(t("settings.aiUrl")).addText(t =>
 			t.setValue(this.plugin.settings.aiApiUrl).onChange(async v => { this.plugin.settings.aiApiUrl = v; await this.plugin.saveSettings(); }));
-		new Setting(containerEl).setName("模型").addText(t =>
+		new Setting(containerEl).setName(t("settings.aiModel")).addText(t =>
 			t.setValue(this.plugin.settings.aiModel).onChange(async v => { this.plugin.settings.aiModel = v; await this.plugin.saveSettings(); }));
 		new Setting(containerEl)
-			.setName("总结指令（提示词）")
-			.setDesc("可自由编辑，改动会自动保存，重启不会丢失；编辑前的旧版本会自动存入下方历史。")
+			.setName(t("settings.prompt"))
+			.setDesc(t("settings.promptDesc"))
 			.addTextArea(t => { this.bindPromptEditor(t); });
 
 		new Setting(containerEl)
-			.setName("保存当前提示词到历史")
-			.setDesc("手动把当前正在使用的提示词存一份副本，方便以后切换回来。")
+			.setName(t("settings.savePrompt"))
+			.setDesc(t("settings.savePromptDesc"))
 			.addButton(b => this.bindSaveButton(b));
 
 		new Setting(containerEl)
-			.setName("恢复默认提示词")
-			.setDesc("恢复插件内置默认提示词；当前提示词会自动存入历史。")
+			.setName(t("settings.restorePrompt"))
+			.setDesc(t("settings.restorePromptDesc"))
 			.addButton(b => this.bindRestoreButton(b));
 
 		const hist = this.plugin.settings.promptHistory || [];
 		if (hist.length > 0) {
 			new Setting(containerEl)
-				.setName("提示词历史")
-				.setDesc("选择一条历史提示词恢复使用；最多保留 20 条，最近使用在前。")
+				.setName(t("settings.promptHistory"))
+				.setDesc(t("settings.promptHistoryDesc"))
 				.addDropdown(dd => { this.bindHistoryDropdown(dd); });
 		}
 
 		// Output
-		new Setting(containerEl).setName("输出").setHeading();
-		new Setting(containerEl).setName("录音保存目录").addText(t =>
+		new Setting(containerEl).setName(t("settings.outputHeading")).setHeading();
+		new Setting(containerEl).setName(t("settings.inboxFolder")).addText(t =>
 			t.setValue(this.plugin.settings.inboxFolder).onChange(async v => { this.plugin.settings.inboxFolder = v; await this.plugin.saveSettings(); }));
-		new Setting(containerEl).setName("笔记输出目录").addText(t =>
+		new Setting(containerEl).setName(t("settings.outputFolder")).addText(t =>
 			t.setValue(this.plugin.settings.outputFolder).onChange(async v => { this.plugin.settings.outputFolder = v; await this.plugin.saveSettings(); }));
-		new Setting(containerEl).setName("显示原始文本").addToggle(t =>
+		new Setting(containerEl).setName(t("settings.showTranscript")).addToggle(t =>
 			t.setValue(this.plugin.settings.showTranscript).onChange(async v => { this.plugin.settings.showTranscript = v; await this.plugin.saveSettings(); }));
-		new Setting(containerEl).setName("处理后删除录音文件").setDesc("开启后成功生成笔记时将原音频移至回收站；关闭则保留录音文件。").addToggle(t =>
+		new Setting(containerEl).setName(t("settings.deleteAfter")).setDesc(t("settings.deleteAfterDesc")).addToggle(t =>
 			t.setValue(this.plugin.settings.deleteAfterProcess).onChange(async v => { this.plugin.settings.deleteAfterProcess = v; await this.plugin.saveSettings(); }));
 	}
 
 	private historyLabel(prompt: string, idx: number, total: number): string {
-		const label = (prompt.replace(/\s+/g, " ").trim().slice(0, 22) || "（空提示词）");
+		const label = (prompt.replace(/\s+/g, " ").trim().slice(0, 22) || t("settings.emptyPromptLabel"));
 		return `${total - idx}. ${label}`;
 	}
 
@@ -1521,30 +1570,31 @@ class AudioInboxSettingTab extends PluginSettingTab {
 	}
 
 	private bindSaveButton(b: ButtonComponent): void {
-		b.setButtonText("保存到历史").onClick(async () => {
+		b.setButtonText(t("settings.saveToHistoryBtn")).onClick(async () => {
 			const cur = this.plugin.settings.summaryPrompt || "";
-			if (!cur.trim()) { new Notice("⚠️ 提示词为空，无需保存"); return; }
+			if (!cur.trim()) { new Notice(t("notice.promptEmpty")); return; }
 			await this.plugin.pushPromptHistory(cur);
 			this.refreshHistoryDropdown();
-			new Notice("✅ 已保存到提示词历史");
+			new Notice(t("notice.savedHistory"));
 		});
 	}
 
 	private bindRestoreButton(b: ButtonComponent): void {
-		b.setButtonText("恢复默认").onClick(async () => {
+		b.setButtonText(t("settings.restoreDefaultBtn")).onClick(async () => {
 			const cur = this.plugin.settings.summaryPrompt || "";
-			if (cur.trim() && cur !== DEFAULTS.summaryPrompt) await this.plugin.pushPromptHistory(cur);
-			this.plugin.settings.summaryPrompt = DEFAULTS.summaryPrompt;
+			const def = getDefaultPrompt(currentLang);
+			if (cur.trim() && cur !== def) await this.plugin.pushPromptHistory(cur);
+			this.plugin.settings.summaryPrompt = def;
 			await this.plugin.saveSettings();
-			this.promptText?.setValue(DEFAULTS.summaryPrompt);
+			this.promptText?.setValue(def);
 			this.refreshHistoryDropdown();
-			new Notice("✅ 已恢复默认提示词");
+			new Notice(t("notice.restoredDefault"));
 		});
 	}
 
 	private bindHistoryDropdown(dd: DropdownComponent): void {
 		this.histDropdown = dd;
-		dd.addOption("", "— 选择历史提示词 —");
+		dd.addOption("", t("settings.selectHistory"));
 		const hist = this.plugin.settings.promptHistory || [];
 		hist.forEach((p, idx) => { dd.addOption(String(idx), this.historyLabel(p, idx, hist.length)); });
 		dd.onChange(async v => {
@@ -1556,7 +1606,7 @@ class AudioInboxSettingTab extends PluginSettingTab {
 			this.plugin.settings.summaryPrompt = p;
 			await this.plugin.saveSettings();
 			this.promptText?.setValue(p);
-			new Notice("✅ 已恢复历史提示词");
+			new Notice(t("notice.restoredHistory"));
 		});
 	}
 
@@ -1565,7 +1615,7 @@ class AudioInboxSettingTab extends PluginSettingTab {
 		if (!dd) return;
 		const prev = dd.getValue();
 		dd.selectEl.empty();
-		dd.addOption("", "— 选择历史提示词 —");
+		dd.addOption("", t("settings.selectHistory"));
 		const hist = this.plugin.settings.promptHistory || [];
 		hist.forEach((p, idx) => { dd.addOption(String(idx), this.historyLabel(p, idx, hist.length)); });
 		dd.setValue(prev);

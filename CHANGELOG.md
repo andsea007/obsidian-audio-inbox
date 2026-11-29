@@ -2,6 +2,16 @@
 
 All notable changes to Audio Inbox are documented here.
 
+## [2.9.0] - 2026-11-29
+
+### Interface languages (new)
+- Add an **Interface language** setting: Chinese, English, or Auto (follows Obsidian's interface language).
+- Translate the whole interface — settings panel, commands, ribbon, recording dialog, status messages, notifications and error messages (including Doubao service messages).
+- Add an English default summarization prompt. AI responses using either Chinese (`### 标题 / 类型 / 总结 / 待办 / 备忘`) or English (`### Title / Type / Summary / Todos / Memo`) section headers are parsed correctly.
+- Generated note section headings follow the interface language. On-disk conventions (`备忘-` / `待办-` file prefixes, `待办-clean.txt`, recording folders) are unchanged for compatibility with existing vaults and iOS Shortcuts.
+
+This release keeps all v2.8.0 Doubao speech-recognition features intact.
+
 ## [2.8.0] - 2026-10-12
 
 新增豆包录音文件识别**标准版 2.0**与极速版选择，支持新版 API Key、旧版 APP ID + Access Token。保留 2.7.3 的长录音、悬浮按钮开关、兼容接口压缩上传和录音保留等功能。
