@@ -2,6 +2,15 @@
 
 All notable changes to Audio Inbox are documented here.
 
+## [2.9.1] - 2026-12-06
+
+### Fixed
+- The default recording folder is now localized: English interfaces use **`Recordings`** instead of the Chinese `录音`. The rename only happens while the folder is still the untouched default and contains no files, so existing recordings are never orphaned.
+- Memo and to-do filenames now follow the interface language (`Memo-…` / `Todo-…` in English). The "mark synced todos as done" command accepts both the Chinese and English prefixes, so older files keep working.
+- The internal `待办-clean.txt` name is unchanged for iOS Shortcuts compatibility.
+
+Reported by @MathieuCGit in #3.
+
 ## [2.9.0] - 2026-11-29
 
 ### Interface languages (new)

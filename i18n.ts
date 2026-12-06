@@ -83,6 +83,9 @@ const ZH: Strings = {
 	"note.aiSummary": "### 📝 AI 总结",
 	"note.original": "### 🗣️ 原话",
 	"note.todoDefaultTitle": "待办事项",
+	"note.memoPrefix": "备忘",
+	"note.todoPrefix": "待办",
+	"note.defaultInboxFolder": "录音",
 	"note.noTodo": "无",
 
 	"settings.heading": "🎤 语音笔记设置",
@@ -263,6 +266,9 @@ const EN: Strings = {
 	"note.aiSummary": "### 📝 AI Summary",
 	"note.original": "### 🗣️ Original transcript",
 	"note.todoDefaultTitle": "To-do list",
+	"note.memoPrefix": "Memo",
+	"note.todoPrefix": "Todo",
+	"note.defaultInboxFolder": "Recordings",
 	"note.noTodo": "None",
 
 	"settings.heading": "🎤 Voice Note Settings",

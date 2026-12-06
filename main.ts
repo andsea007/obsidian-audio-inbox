@@ -489,10 +489,31 @@ export default class AudioInboxPlugin extends Plugin {
 			this.settings.promptVersion = 1;
 			await this.saveSettings();
 		}
+		// Note: t() is not usable here — applyLang() runs after loadSettings().
+		const bootLang = resolveLang(this.settings.uiLanguage);
 		// English UI on a fresh install gets the English default prompt. Never overwrite
 		// an existing user's prompt — only a brand-new vault (no saved data) is affected.
-		if (!saved && resolveLang(this.settings.uiLanguage) === "en") {
+		if (!saved && bootLang === "en") {
 			this.settings.summaryPrompt = getDefaultPrompt("en");
+		}
+		// An English interface should not drop recordings into a Chinese-named folder.
+		// Migrate only while the folder is still the untouched default AND holds no
+		// files, so an existing recording can never be orphaned.
+		if (bootLang === "en" && this.settings.inboxFolder === DEFAULTS.inboxFolder) {
+			const defaultFolder = normalizePath(this.settings.inboxFolder);
+			let emptyOrMissing = true;
+			try {
+				if (await this.app.vault.adapter.exists(defaultFolder)) {
+					const listing = await this.app.vault.adapter.list(defaultFolder);
+					emptyOrMissing = listing.files.length === 0 && listing.folders.length === 0;
+				}
+			} catch {
+				emptyOrMissing = false;
+			}
+			if (emptyOrMissing) {
+				this.settings.inboxFolder = getStrings(bootLang)["note.defaultInboxFolder"] ?? "Recordings";
+				migrated = true;
+			}
 		}
 		// New installs and settings without an explicit choice retain their audio.
 		if (saved && saved.deleteAfterProcess === undefined) {
@@ -1084,7 +1105,8 @@ export default class AudioInboxPlugin extends Plugin {
 		await this.ensureFolder(dir);
 		const safeTitle = title ? title.replace(/[\\/:*?"<>|]/g, "").trim() : "";
 
-		let fn = safeTitle ? `备忘-${safeTitle}.md` : `备忘.md`;
+		const memoPrefix = t("note.memoPrefix");
+		let fn = safeTitle ? `${memoPrefix}-${safeTitle}.md` : `${memoPrefix}.md`;
 		let np = normalizePath(`${dir}/${fn}`);
 
 		const content = [
@@ -1107,7 +1129,7 @@ export default class AudioInboxPlugin extends Plugin {
 		try {
 			const adapter = this.app.vault.adapter;
 			if (await adapter.exists(np)) {
-				fn = safeTitle ? `备忘-${safeTitle}-${timeSlug}.md` : `备忘-${timeSlug}.md`;
+				fn = safeTitle ? `${memoPrefix}-${safeTitle}-${timeSlug}.md` : `${memoPrefix}-${timeSlug}.md`;
 				np = normalizePath(`${dir}/${fn}`);
 			}
 			await adapter.write(np, content);
@@ -1125,7 +1147,8 @@ export default class AudioInboxPlugin extends Plugin {
 		await this.ensureFolder(dir);
 		const safeTitle = title ? title.replace(/[\\/:*?"<>|]/g, "").trim() : "";
 
-		let fn = safeTitle ? `待办-${safeTitle}.md` : `待办.md`;
+		const todoPrefix = t("note.todoPrefix");
+		let fn = safeTitle ? `${todoPrefix}-${safeTitle}.md` : `${todoPrefix}.md`;
 		let np = normalizePath(`${dir}/${fn}`);
 
 		const content = [
@@ -1142,7 +1165,7 @@ export default class AudioInboxPlugin extends Plugin {
 		try {
 			const adapter = this.app.vault.adapter;
 			if (await adapter.exists(np)) {
-				fn = safeTitle ? `待办-${safeTitle}-${timeSlug}.md` : `待办-${timeSlug}.md`;
+				fn = safeTitle ? `${todoPrefix}-${safeTitle}-${timeSlug}.md` : `${todoPrefix}-${timeSlug}.md`;
 				np = normalizePath(`${dir}/${fn}`);
 			}
 			await adapter.write(np, content);
@@ -1203,7 +1226,8 @@ export default class AudioInboxPlugin extends Plugin {
 		const cleanPath = normalizePath(`${baseDir}/待办-clean.txt`);
 		let marked = 0;
 
-		// Walk month → date folders scanning for 待办-*.md files
+		// Walk month → date folders scanning for todo files. Both the Chinese and the
+		// English prefix are accepted so files created before a language switch still work.
 		try {
 			const adapter = this.app.vault.adapter;
 			if (!(await adapter.exists(baseDir))) return;
@@ -1215,7 +1239,7 @@ export default class AudioInboxPlugin extends Plugin {
 					const fileList = await adapter.list(dateItem);
 					for (const fp of fileList.files) {
 						const fn = fp.split("/").pop() || "";
-						if (!fn.startsWith("待办-") || !fn.endsWith(".md")) continue;
+						if (!/^(待办|todo)-/i.test(fn) || !fn.endsWith(".md")) continue;
 						const f = this.app.vault.getAbstractFileByPath(fp);
 						if (f instanceof TFile) {
 							const old = await this.app.vault.read(f);
